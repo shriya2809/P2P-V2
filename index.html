@@ -194,8 +194,7 @@ tbody tr:nth-child(even){background:#F7F9FA}
 .empty{background:#fff;border:2px dashed var(--line-strong);border-radius:10px;padding:44px 24px;text-align:center}
 .empty p{max-width:48ch;margin:0 auto .9rem;color:var(--ink-soft)}
 
-#form-top{background:#FBF3DF;border:1px solid #E6CF95;border-left:6px solid var(--catC);border-radius:10px;padding:6px 22px 14px;margin:0 0 20px}
-#form-top .subhead{border-left:0;padding-left:0;margin-top:12px}
+#form-top{margin:0 0 20px}
 .saved{background:var(--accent-soft);border:1px solid #B9C8DC;border-radius:10px;padding:18px 22px;margin:0 0 20px}
 .saved h3{margin:0 0 .4rem}
 .saved-row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:14px}
@@ -242,7 +241,6 @@ tbody tr:nth-child(even){background:#F7F9FA}
   <section class="view on" id="view-settings">
     <div class="card">
       <h2>Parameters</h2>
-      <div id="form-top"></div>
       <div class="saved" id="saved-box">
         <h3>Saved settings</h3>
         <p class="hint" style="margin:0 0 14px" id="saved-msg">Give the settings below a name and save them. They stay on this computer, so they are still here the next time you open the page. Whatever you last had on screen is also kept automatically.</p>
@@ -262,7 +260,8 @@ tbody tr:nth-child(even){background:#F7F9FA}
           <button type="button" class="btn-2" id="preset-del">Delete</button>
         </div>
       </div>
-            <div id="form"></div>
+      <div id="form-top"></div>
+      <div id="form"></div>
       <div class="btn-row" style="margin-top:26px">
         <button type="button" class="btn-2" id="reset">Restore specification defaults</button>
         <button type="button" class="btn" data-goto="results">Continue to Run &amp; results</button>
@@ -1410,11 +1409,16 @@ function stepWeek(S){
     const cc = C.cat[p.cat], list = dues.get(p.id);
     if(!list) return false;
     let any=false;
-    for(let i=0;i<list.length;){
-      const d=list[i], L=d.L, total=d.pDue+d.iDue;
-      if((p.pb-total) >= 0 || cc.shortfall==='pay'){
+    /* A LOAN SHARED BETWEEN LENDERS is paid as one: this week's instalment on every share, or on none,
+       so every lender always gets the same share of what they are owed */
+    const groups=[]; { const at=new Map(); for(const d of list){ const k=d.L.poolId||d.L.id; if(!at.has(k)){ at.set(k,groups.length); groups.push([]); } groups[at.get(k)].push(d); } }
+    for(const g of groups){
+      const gTotal = r2(g.reduce((a,d)=>a+d.pDue+d.iDue,0));
+      if(!((p.pb-gTotal) >= 0 || cc.shortfall==='pay')) continue;
+      const forced = (p.pb-gTotal) < 0;
+      for(const d of g){
+        const L=d.L, total=d.pDue+d.iDue, i=list.indexOf(d);
         const l = idx[L.lId];
-        const forced = (p.pb-total) < 0;
         L.outstanding = r2(L.outstanding - d.pDue); L.paidP = r2((L.paidP||0) + d.pDue); L.paidN = (L.paidN||0) + 1;
         L.bPaid = r2((L.bPaid||0) + total);   /* everything paid on the loan, interest included: the CSR payout is the amount lent less this */
         move(p, -total, 'Paid instalment '+d.no+' of '+L.tenure+' on '+loanTag(L)+' to '+l.name+', '+rs2(total)+splitTxt([[d.pDue,'principal'],[d.iDue,'interest']])+'.'+
@@ -1427,7 +1431,7 @@ function stepWeek(S){
         L.schedLeft--;
         if(L.outstanding<=EPS && L.arrI<=EPS){ L.outstanding=0; L.open=false; closeNotes(p,L); }
         list.splice(i,1); any=true;
-      } else i++;
+      }
     }
     if(!list.length) dues.delete(p.id);
     return any;
@@ -1449,20 +1453,30 @@ function stepWeek(S){
     if(!cc.regularise) return false;
     if(dues.has(p.id)) return false;
     let any=false;
-    for(const L of p.loans){
-      if(!L.open) continue;
-      const owed = L.arrP+L.arrI;
-      if(owed<=0.005) continue;
-      const base = L.def0>EPS ? L.def0 : owed;
-      const done = L.defPaidWeek||0;
-      let pay=0, step=0, idxStep=-1;
-      if(cc.shortfall==='pay'){ pay=owed; step=1; idxStep=0; }
+    /* A LOAN SHARED BETWEEN LENDERS is paid down as one: the step (25%, 50%, ...) is worked out on the whole
+       loan's default, and the payment is split between the shares in proportion to what each is owed */
+    const groups=[]; { const at=new Map(); for(const L of p.loans){ if(!L.open || L.arrP+L.arrI<=0.005) continue; const k=L.poolId||L.id; if(!at.has(k)){ at.set(k,groups.length); groups.push([]); } groups[at.get(k)].push(L); } }
+    for(const g of groups){
+      const owedG = r2(g.reduce((a,L)=>a+L.arrP+L.arrI,0));
+      const baseG = r2(g.reduce((a,L)=>a+(L.def0>EPS ? L.def0 : L.arrP+L.arrI),0));
+      const doneG = r2(g.reduce((a,L)=>a+(L.defPaidWeek||0),0));
+      let payG=0;
+      if(cc.shortfall==='pay') payG=owedG;
       else for(let i=0;i<paySteps.length;i++){
         const f=paySteps[i];
-        const need=r2(Math.min(owed, ceil2(f*base)-done));
+        const need=r2(Math.min(owedG, ceil2(f*baseG)-doneG));
         if(need<=0.005) break;
-        if(p.pb-need >= -1e-9){ pay=need; step=f; idxStep=i; break; }
+        if(p.pb-need >= -1e-9){ payG=need; break; }
       }
+      if(payG<=0.005) continue;
+      let leftG = payG;
+      for(let gi=0; gi<g.length; gi++){
+      const L=g[gi];
+      const owed = L.arrP+L.arrI;
+      const base = L.def0>EPS ? L.def0 : owed;
+      const done = L.defPaidWeek||0;
+      let pay = gi===g.length-1 ? r2(Math.min(owed, leftG)) : r2(Math.min(owed, payG*owed/owedG));
+      leftG = r2(leftG - pay);
       if(pay<=0.005) continue;
       const l = idx[L.lId], pbBefore = p.pb;
       /* the payment goes to missed interest and default interest first, then to missed principal */
@@ -1495,6 +1509,7 @@ function stepWeek(S){
       p.interestPaid = r2(p.interestPaid + payI); S.cumPaid += payI; S.cumEarned += payI;
       if(full && L.outstanding<=EPS){ L.outstanding=0; L.open=false; closeNotes(p,L); }
       any=true;
+      }
     }
     return any;
   };
@@ -1689,7 +1704,8 @@ function stepWeek(S){
     const below = v => v < C.lendAbove - EPS;
     /* how many of this week's instalments a balance would pay, in the order they are paid */
     const dueList = dues.get(b.id) || [];
-    const payable = bal => { let n=0; for(const d of dueList){ const t=d.pDue+d.iDue; if(bal-t >= -1e-9){ bal-=t; n++; } } return n; };
+    const dueGroups = (()=>{ const m=new Map(); for(const d of dueList){ const k=d.L.poolId||d.L.id; m.set(k,(m.get(k)||0)+d.pDue+d.iDue); } return [...m.values()]; })();
+    const payable = bal => { let n=0; for(const t of dueGroups){ if(bal-t >= -1e-9){ bal-=t; n++; } } return n; };
     const without = payable(b.pb);
     const covering = room2.filter(a=>atLeast(land(a)) && below(land(a)));
     const shortSizes = room2.filter(a=>!atLeast(land(a)));
