@@ -306,6 +306,9 @@ tbody tr:nth-child(even){background:#F7F9FA}
         <h3 style="margin-top:22px">What borrowing costs each group, each year</h3>
         <p class="hint" id="yr-note2" style="margin:0 0 10px"></p>
         <div class="tablescroll"><table id="t-yrcost"></table></div>
+        <h3 style="margin-top:22px">Lenders whose interest is below their losses</h3>
+        <p class="hint" id="yr-note4" style="margin:0 0 10px"></p>
+        <div class="tablescroll"><table id="t-yrbehind"></table></div>
         <div id="yr-res" style="display:none">
           <h3 style="margin-top:22px">The CSR reserve as a lender, year by year</h3>
           <p class="hint" id="yr-note3" style="margin:0 0 10px"></p>
@@ -2219,7 +2222,9 @@ function stepWeek(S){
     for(const p of people){ const t=by[p.cat]; t.ie+=p.interestEarned; t.ip+=p.interestPaid; t.loss+=p.woPUnpaid; t.owedSum+=p.owedSum; t.n++; }
     const res = S.R ? {lent:S.resLent, ie:S.R.interestEarned, loss:S.R.woPUnpaid, out:-S.R.pb, peak:S.resPeak, owed:S.R.owedNow,
                        loans:S.R.given.length, n:new Set(S.R.given.map(L=>L.bId)).size} : null;
-    (S.yearEnd = S.yearEnd || []).push({w, by, res});
+    /* lenders behind: A–D members who have lent, whose interest received is below their losses (unpaid exit principal) */
+    const lendAD = people.filter(p=>p.cat!=='E' && p.lent>0), behindNets = lendAD.map(p=>r2(p.interestEarned-p.woPUnpaid)).filter(x=>x<-EPS);
+    (S.yearEnd = S.yearEnd || []).push({w, by, res, lendN:lendAD.length, behindNets});
   }
   if(S.keepDetail) for(const p of people){
     /* the loan book at close of week, one row per open loan */
@@ -3623,6 +3628,13 @@ function renderYears(C){
   CATS.forEach(k=>{ c+='<tr><td><span class="catchip" style="background:'+COLOR[k]+'">'+k+'</span></td>'+Array.from({length:ny},(_,y)=>'<td>'+pc(cost(y,[k]))+'</td>').join('')+'</tr>'; });
   c+='<tr class="sumrow"><td>A to D</td>'+Array.from({length:ny},(_,y)=>'<td>'+pc(cost(y,['A','B','C','D']))+'</td>').join('')+'</tr>';
   $('t-yrcost').innerHTML=c+'</tbody>';
+  /* LENDERS BEHIND: pooled over the repetitions */
+  { let b='<thead><tr><th>End of year</th><th>A\u2013D lenders behind</th><th>Share of A\u2013D lenders</th><th>Typical shortfall</th><th>Worst shortfall</th></tr></thead><tbody>';
+    for(let y=0;y<ny;y++){ const nets=[].concat(...runs.map(S=>S.yearEnd[y].behindNets||[])).sort((a,c)=>a-c), lenders=runs.reduce((a,S)=>a+(S.yearEnd[y].lendN||0),0);
+      const share = lenders ? 100*nets.length/lenders : 0, med = nets.length ? nets[Math.floor(nets.length/2)] : 0, worst = nets.length ? nets[0] : 0;
+      b+='<tr><td>'+(y+1)+'</td><td>'+asNumber(nets.length/runs.length)+' of '+asNumber(lenders/runs.length)+'</td><td>'+pct(share)+'</td><td>'+(nets.length?'\u2212'+rupees0(-med):'\u2014')+'</td><td>'+(nets.length?'\u2212'+rupees0(-worst):'\u2014')+'</td></tr>'; }
+    $('t-yrbehind').innerHTML=b+'</tbody>';
+    $('yr-note4').textContent='Members in groups A to D who have lent at some point, whose interest received so far is below their losses (principal in exit balances owed to them and not yet repaid). Typical is the middle one of those behind; worst is the largest shortfall'+(runs.length>1?' across all '+runs.length+' repetitions; counts are averages per repetition':'')+'. The cap on what one lender puts into one loan changes how these losses are shared out.'+(C.resLend?' Loans the CSR reserve made are not included.':''); }
   /* THE RESERVE AS A LENDER: its own figures at the end of each year, averaged over the repetitions */
   const rb=$('yr-res');
   if(C.resLend && runs.every(S=>S.yearEnd[0].res)){
